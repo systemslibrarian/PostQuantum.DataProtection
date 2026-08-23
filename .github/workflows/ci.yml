@@ -199,16 +199,31 @@ jobs:
           dotnet build src/PostQuantum.DataProtection/PostQuantum.DataProtection.csproj -c Release --no-restore /p:ContinuousIntegrationBuild=true
           dotnet pack src/PostQuantum.DataProtection/PostQuantum.DataProtection.csproj -c Release --no-build -o artifacts/repack /p:ContinuousIntegrationBuild=true
 
-          a=$(sha256sum artifacts/PostQuantum.DataProtection.*.nupkg | awk '{print $1}')
-          b=$(sha256sum artifacts/repack/PostQuantum.DataProtection.*.nupkg | awk '{print $1}')
-          echo "first  pack sha256: $a"
-          echo "second pack sha256: $b"
+          # Hash the package CONTENTS, not the .nupkg file. NuGet's zip wrapper
+          # carries per-run entry timestamps, so the container hash differs on
+          # every pack even when the build is perfectly deterministic — this
+          # check compared container hashes and therefore could never pass.
+          # Measured: two packs of the SAME build produced different .nupkg
+          # SHA-256s while `diff -r` over the extracted trees was empty.
+          content_hash() {
+            local nupkg dir
+            nupkg=$(ls $1 | head -1)
+            dir=$(mktemp -d)
+            unzip -q -o "$nupkg" -d "$dir"
+            ( cd "$dir" && find . -type f | LC_ALL=C sort | xargs sha256sum | sha256sum | awk '{print $1}' )
+            rm -rf "$dir"
+          }
+
+          a=$(content_hash 'artifacts/PostQuantum.DataProtection.*.nupkg')
+          b=$(content_hash 'artifacts/repack/PostQuantum.DataProtection.*.nupkg')
+          echo "first  pack content sha256: $a"
+          echo "second pack content sha256: $b"
           if [ "$a" != "$b" ]; then
-            echo "FAIL: .nupkg is not reproducible — same source produced different bytes."
-            echo "      (This usually means a non-deterministic timestamp, embedded path, or transient ID slipped in.)"
+            echo "FAIL: package contents are not reproducible — same source produced different files."
+            echo "      (A non-deterministic timestamp, embedded path, or transient ID slipped into the build.)"
             exit 1
           fi
-          echo "OK: .nupkg is byte-identical across two independent packs."
+          echo "OK: package contents are byte-identical across two independent packs."
 
       - name: Upload .nupkg / .snupkg
         if: matrix.os == 'ubuntu-latest'
